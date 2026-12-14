@@ -871,33 +871,6 @@ const writeSwapHistoryToStorage = (
   }
 };
 
-const MULTI_ASSET_MODE_STORAGE_KEY = "nexus_swap_asset_mode";
-
-const readMultiAssetModeFromStorage = (): boolean => {
-  if (typeof window === "undefined") return false;
-  try {
-    const stored = window.localStorage.getItem(MULTI_ASSET_MODE_STORAGE_KEY);
-    if (stored === "multi") return true;
-    if (stored === "single") return false;
-    window.localStorage.setItem(MULTI_ASSET_MODE_STORAGE_KEY, "single");
-    return false;
-  } catch {
-    return false;
-  }
-};
-
-const writeMultiAssetModeToStorage = (isMulti: boolean) => {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(
-      MULTI_ASSET_MODE_STORAGE_KEY,
-      isMulti ? "multi" : "single"
-    );
-  } catch {
-    // ignore
-  }
-};
-
 function QuoteRefreshCountdown({
   progress,
   isRefreshing,
@@ -3608,13 +3581,9 @@ function NexusOneInner({
   const rootHeightTransitionTimerRef = useRef<ReturnType<
     typeof setTimeout
   > | null>(null);
-  const [isMultiAssetMode, setIsMultiAssetMode] = useState<boolean>(
-    readMultiAssetModeFromStorage
-  );
-
-  useEffect(() => {
-    writeMultiAssetModeToStorage(isMultiAssetMode);
-  }, [isMultiAssetMode]);
+  const [hasMultiAssetPaymentSources, setHasMultiAssetPaymentSources] =
+    useState(false);
+  const isMultiAssetMode = activeMode !== "swap" && hasMultiAssetPaymentSources;
   const [fromTokens, setFromTokens] = useState<SwapTokenOption[]>([]);
   const [sourceSelectionTouched, setSourceSelectionTouched] = useState(false);
   const [sourceSelectionRevision, setSourceSelectionRevision] = useState(0);
@@ -5128,6 +5097,23 @@ function NexusOneInner({
     });
   };
 
+  const selectSingleExactOutSource = (
+    tokensByPriority: SwapTokenOption[],
+    requestedUsd: Decimal
+  ): SwapTokenOption | undefined => {
+    let largestSource: SwapTokenOption | undefined;
+    let largestBalanceUsd = new Decimal(0);
+    for (const token of tokensByPriority) {
+      const availableUsd = getTokenBalanceUsd(token);
+      if (availableUsd.gt(0) && availableUsd.gte(requestedUsd)) return token;
+      if (availableUsd.gt(largestBalanceUsd)) {
+        largestSource = token;
+        largestBalanceUsd = availableUsd;
+      }
+    }
+    return largestSource;
+  };
+
   const getTokenAmountForUsd = (token: SwapTokenOption, usdAmount: Decimal) => {
     const rate = getTokenUsdRate(token);
     if (rate.lte(0) || usdAmount.lte(0)) return new Decimal(0);
@@ -5452,7 +5438,7 @@ function NexusOneInner({
     inputAmount = amount,
     mode = activeMode,
     receiveQuoteAmount = idleReceiveQuoteAmount,
-    sourceTokens = fromTokens,
+    sourceTokens: sourceTokensOverride,
     type = swapType,
   }: {
     destinationRate?: Decimal;
@@ -5463,6 +5449,7 @@ function NexusOneInner({
     sourceTokens?: SwapTokenOption[];
     type?: SwapType;
   } = {}): ReceiveAmountIssue | null => {
+    const sourceTokens = sourceTokensOverride ?? fromTokens;
     // 1. Check Source (Send/Swap) Limits
     if (mode === "swap" && type === "exactIn") {
       const fallbackAmount =
@@ -5687,38 +5674,14 @@ function NexusOneInner({
       if (requestedReceiveUsd.gt(0)) {
         if (!isMultiAssetMode) {
           const explicitToken =
-            sourceTokens[0] ??
+            sourceTokensOverride?.[0] ??
             (sourceSelectionTouched ? fromTokens[0] : undefined);
-          let singleToken = explicitToken;
-          if (!singleToken) {
-            const rawPool = getExpandedSourceTokens(
-              excludeSwapExactOutDestinationTokens(
-                swapBalance && swapSupportedChainsAndTokens
-                  ? deriveTokenOptions(
-                      swapBalance,
-                      swapSupportedChainsAndTokens
-                    )
-                  : []
-              )
-            ).filter(
-              (t) =>
-                getTokenSelectionKey(t) !==
-                getTokenSelectionKey(destinationToken)
+          const singleToken =
+            explicitToken ??
+            selectSingleExactOutSource(
+              getGasCapableBalanceSourceTokens(destinationToken),
+              requestedReceiveUsd
             );
-            const pool = sortExactOutSourcesBySdkPriority(
-              rawPool,
-              destinationToken?.chainId,
-              destinationToken?.contractAddress
-            );
-            const capable = pool.find((token) => {
-              const fullAvailableUsd = getTokenBalanceUsd(token);
-              const rate = getTokenUsdRate(token);
-              if (fullAvailableUsd.lte(0) || rate.lte(0)) return false;
-              return fullAvailableUsd.gte(requestedReceiveUsd);
-            });
-            singleToken =
-              capable ?? pool.find((token) => getTokenBalanceUsd(token).gt(0));
-          }
           if (singleToken) {
             const fullAvailableUsd = getTokenBalanceUsd(singleToken);
             if (fullAvailableUsd.lt(requestedReceiveUsd)) {
@@ -5726,7 +5689,7 @@ function NexusOneInner({
               const missingUsd = shortfall.toDecimalPlaces(2).toFixed();
               return {
                 ctaLabel: "Insufficient balance",
-                message: `You're $${missingUsd} short. Switch to Multi-assets Mode`,
+                message: `You're $${missingUsd} short. Reduce the amount or choose another asset.`,
                 missingUsd,
                 type: "insufficientSources" as any,
               };
@@ -5948,7 +5911,7 @@ function NexusOneInner({
     return getNativeGasBalanceForChain(token.chainId).gt(0);
   };
 
-  const getGasCapableBalanceSourceTokens = () => {
+  const getGasCapableBalanceSourceTokens = (destination?: SwapTokenOption) => {
     const tokens: SwapTokenOption[] = [];
 
     for (const asset of swapBalance ?? []) {
@@ -5986,7 +5949,14 @@ function NexusOneInner({
       }
     }
 
-    return sortExactOutSourcesBySdkPriority(getExpandedSourceTokens(tokens));
+    const destinationKey = getTokenSelectionKey(destination);
+    return sortExactOutSourcesBySdkPriority(
+      getExpandedSourceTokens(tokens).filter(
+        (token) => getTokenSelectionKey(token) !== destinationKey
+      ),
+      destination?.chainId,
+      destination?.contractAddress
+    );
   };
 
   const getMinimumBalanceSourceTokens = () =>
@@ -6355,10 +6325,17 @@ function NexusOneInner({
   };
 
   const getExactOutTotalSourceBalanceUsd = (): Decimal => {
+    if (isSwapExactOut) {
+      if (!ownerAddress || !swapBalance?.length) return new Decimal(0);
+      return getExactOutSourceTokens("all").reduce(
+        (largest, token) => Decimal.max(largest, getTokenBalanceUsd(token)),
+        new Decimal(0)
+      );
+    }
     const allSourceTotal = getExactOutAvailableSourceUsd(
       getMinimumBalanceSourceTokens()
     );
-    if (isSwapExactOut || allSourceTotal.gt(0)) return allSourceTotal;
+    if (allSourceTotal.gt(0)) return allSourceTotal;
     return getSwapUsableBalanceUsd();
   };
 
@@ -6516,7 +6493,9 @@ function NexusOneInner({
       return {
         type: "insufficientSources",
         missingUsd: missingUsd.toDecimalPlaces(2).toFixed(),
-        message: `Need ${formattedMissing} more across your assets`,
+        message: isSwapExactOut
+          ? `Need ${formattedMissing} more in the source asset.`
+          : `Need ${formattedMissing} more across your assets`,
       };
     }
 
@@ -7115,8 +7094,8 @@ function NexusOneInner({
         if (!sourceSelectionTouched) {
           syncingIntentSourcesRef.current = true;
           setFromTokens(sortedIntentSourceTokens);
-          if (sortedIntentSourceTokens.length > 1 && !isMultiAssetMode) {
-            setIsMultiAssetMode(true);
+          if (activeMode !== "swap" && sortedIntentSourceTokens.length > 1) {
+            setHasMultiAssetPaymentSources(true);
           }
         } else if (fromTokens.length > 0) {
           syncingIntentSourcesRef.current = true;
@@ -9119,7 +9098,7 @@ function NexusOneInner({
       return {
         type: "insufficientSources" as const,
         message: !isMultiAssetMode
-          ? `You're $${Number(predictiveExactOutQuote.missingUsd).toFixed(2)} short. Switch to Multi-assets Mode`
+          ? `You're $${Number(predictiveExactOutQuote.missingUsd).toFixed(2)} short. Reduce the amount or choose another asset.`
           : `You're $${Number(predictiveExactOutQuote.missingUsd).toFixed(2)} short. Add Assets`,
         missingUsd: Number(predictiveExactOutQuote.missingUsd).toFixed(2),
       };
@@ -10021,9 +10000,18 @@ function NexusOneInner({
         let result: any = null;
         let isExternalProviderIntent = false;
 
-        const fromSourcesPayload = buildFromSourcesPayload(
-          getExactOutSourceTokens()
-        );
+        let sourceTokens = getExactOutSourceTokens();
+        if (isSwapExactOut) {
+          const source = selectSingleExactOutSource(
+            sourceTokens,
+            getExactOutRequiredFundingUsd() ?? new Decimal(0)
+          );
+          sourceTokens = source ? [source] : [];
+        }
+        const fromSourcesPayload = buildFromSourcesPayload(sourceTokens);
+        if (isSwapExactOut && !fromSourcesPayload.sources?.length) {
+          throw new Error("Insufficient balance in the source asset.");
+        }
 
         let executeConfig: any;
         if (activeMode === "deposit" && !selectedOpportunity?.executeDeposit) {
@@ -11608,42 +11596,6 @@ function NexusOneInner({
     }
   };
 
-  const handleToggleMultiAssetMode = useCallback(() => {
-    const willEnable = !isMultiAssetMode;
-    setIsMultiAssetMode(willEnable);
-    if (!willEnable) {
-      setFromTokens([]);
-      handleSwapAmountChange("", "send");
-      clearPendingSwapIntent();
-    } else if (swapType === "exactOut" && amount && toToken) {
-      sourcePickerDraftDepositFilterRef.current = "all";
-      sourcePickerDraftTouchedRef.current = false;
-      sourcePickerDraftModeRef.current = "all";
-      setSourcePickerDraftTouched(false);
-      setSourceSelectionTouched(false);
-      setExactOutQuoteSourceModeValue("all");
-      setFromTokens([]);
-      setSwapQuoteIssue(null);
-      setReceiveAmountIssue(null);
-      setTxError(null);
-      setSourceSelectionRevision((current) => current + 1);
-      clearPendingSwapIntent(true, { keepQuoteRefreshing: true });
-      setQuoteRefreshing(true);
-    }
-    if (swapType === "exactOut") {
-      invalidateExactOutQuoteForRefresh();
-    }
-  }, [
-    isMultiAssetMode,
-    swapType,
-    amount,
-    toToken,
-    clearPendingSwapIntent,
-    setExactOutQuoteSourceModeValue,
-    invalidateExactOutQuoteForRefresh,
-    handleSwapAmountChange,
-  ]);
-
   useEffect(() => {
     if (activeMode !== "swap") return;
 
@@ -12547,7 +12499,6 @@ function NexusOneInner({
           width: "100%",
         }}
       >
-        {/* Header row: in idle mode show Multi-assets mode toggle */}
         {activeMode === "swap" &&
         [
           "idle",
@@ -12562,66 +12513,13 @@ function NexusOneInner({
               boxSizing: "border-box",
               display: "flex",
               flexShrink: 0,
-              justifyContent: "space-between",
+              justifyContent: "flex-end",
               padding: "4px 6px 0 6px",
               width: "100%",
               position: "relative",
               zIndex: 10,
             }}
           >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "8px",
-              }}
-            >
-              <span
-                style={{
-                  color: "#1F1F1F",
-                  fontFamily: '"Geist", system-ui, sans-serif',
-                  fontSize: "13px",
-                  fontStyle: "normal",
-                  fontWeight: 500,
-                  lineHeight: "normal",
-                }}
-              >
-                Multi-assets Mode
-              </span>
-              <button
-                aria-label="Toggle multi-assets mode"
-                onClick={handleToggleMultiAssetMode}
-                style={{
-                  alignItems: "center",
-                  backgroundColor: isMultiAssetMode ? "#1F1F1F" : "#D9D9DE",
-                  border: "none",
-                  borderRadius: "999px",
-                  cursor: "pointer",
-                  display: "flex",
-                  height: "20px",
-                  outline: "none",
-                  padding: "2px",
-                  transition: "background-color 0.2s ease",
-                  width: "36px",
-                }}
-                type="button"
-              >
-                <div
-                  style={{
-                    backgroundColor: "#FFF",
-                    borderRadius: "999px",
-                    boxShadow: "0 1px 2px rgba(0,0,0,0.15)",
-                    height: "16px",
-                    transform: isMultiAssetMode
-                      ? "translateX(16px)"
-                      : "translateX(0px)",
-                    transition: "transform 0.2s ease",
-                    width: "16px",
-                  }}
-                />
-              </button>
-            </div>
-
             {/* Right: Countdown Timer + History toggle icon */}
             <div
               style={{
@@ -13054,7 +12952,6 @@ function NexusOneInner({
                   onRestoreAuto={handleAutoExactOut}
                   onReverseTokens={handleReverseTokens}
                   onSetPercent={handleSendPercentSelect}
-                  onToggleMultiAssetMode={handleToggleMultiAssetMode}
                   onUpdateTokens={handleSwapTokensUpdate}
                   receiveAmountIssue={receiveAmountIssue}
                   receiveQuoteAmount={idleReceiveQuoteAmount}
