@@ -211,6 +211,28 @@ test("the form exposes an accessible direction button only in single mode", () =
   assert.ok(!multi.includes('aria-label="Swap source and destination tokens"'));
 });
 
+test("single-mode shortfalls offer actions that keep the swap single-source", () => {
+  const markup = renderToStaticMarkup(
+    createElement(SwapIdleForm, {
+      amount: "100",
+      fromTokens: [],
+      missingUsd: "10",
+      onAmountChange: () => undefined,
+      onOpenDestPicker: () => undefined,
+      onOpenSourcePicker: () => undefined,
+      onRestoreAuto: () => undefined,
+      showRestoreAuto: true,
+      swapType: "exactOut",
+      totalBalance: "90",
+      usdValue: "100",
+    })
+  );
+  assert.ok(markup.includes("Reduce the amount or choose another asset."));
+  assert.ok(markup.includes(">AUTO</button>"));
+  assert.ok(!markup.includes("Multi-assets Mode"));
+  assert.ok(!markup.includes("Add assets"));
+});
+
 test("selecting source token on destination deselects it from source in single mode", () => {
   const result = removeTokenFromSources([source], source, true);
   assert.equal(result.removed, true);

@@ -53,7 +53,6 @@ interface SwapIdleFormProps {
   onReverseTokens?: () => void;
   onSetPercent?: (pct: number) => void;
   onToggleExpand?: () => void;
-  onToggleMultiAssetMode?: () => void;
   onUpdateTokens?: (tokens: SwapTokenOption[]) => void;
   receiveAmountIssue?: { type: string; message: string; title?: string } | null;
   receiveQuoteAmount?: string;
@@ -699,7 +698,6 @@ export function SwapIdleForm({
   isExpanded = false,
   isLoadingBalances = false,
   onToggleExpand,
-  onToggleMultiAssetMode,
   onRestoreAuto,
   onReverseTokens,
   showRestoreAuto = false,
@@ -1657,10 +1655,10 @@ export function SwapIdleForm({
       return receiveAmountIssue.message;
     }
     if (missingUsd && parseDecimal(missingUsd)?.gt(0)) {
-      if (!isMultiAssetMode) {
-        return `You're $${Number(missingUsd).toFixed(2)} short. Add more assets to swap. Use Multi-assets Mode`;
-      }
-      return `You're $${Number(missingUsd).toFixed(2)} short. Add more assets to swap`;
+      const nextStep = isMultiAssetMode
+        ? "Add more assets to swap."
+        : "Reduce the amount or choose another asset.";
+      return `You're $${Number(missingUsd).toFixed(2)} short. ${nextStep}`;
     }
     if (sourceRouteStatus === "insufficient" || sourceRouteMessage) {
       return (
@@ -2599,11 +2597,14 @@ export function SwapIdleForm({
                     ${Number(missingUsd).toFixed(2)}
                   </strong>{" "}
                   short.{" "}
-                  {!isMultiAssetMode && onToggleMultiAssetMode ? (
+                  {isMultiAssetMode
+                    ? "Add assets."
+                    : "Reduce the amount or choose another asset."}
+                  {onRestoreAuto && (isMultiAssetMode || showRestoreAuto) && (
                     <>
-                      Switch to{" "}
+                      {" Switch to "}
                       <button
-                        onClick={onToggleMultiAssetMode}
+                        onClick={onRestoreAuto}
                         style={{
                           background: "none",
                           border: "none",
@@ -2617,35 +2618,9 @@ export function SwapIdleForm({
                         }}
                         type="button"
                       >
-                        Multi-assets Mode
+                        AUTO
                       </button>
-                    </>
-                  ) : (
-                    <>
-                      Add Assets
-                      {onRestoreAuto ? (
-                        <>
-                          {" "}
-                          OR switch to{" "}
-                          <button
-                            onClick={onRestoreAuto}
-                            style={{
-                              background: "none",
-                              border: "none",
-                              color: "#006BF4",
-                              cursor: "pointer",
-                              fontFamily: "inherit",
-                              fontSize: "inherit",
-                              fontWeight: 700,
-                              padding: 0,
-                              textDecoration: "underline",
-                            }}
-                            type="button"
-                          >
-                            AUTO
-                          </button>
-                        </>
-                      ) : null}
+                      .
                     </>
                   )}
                 </span>
